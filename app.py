@@ -449,6 +449,85 @@ def _init_state() -> None:
 
 _init_state()
 
+
+# ---------------------------------------------------------------------------
+# Usage beacon (best-effort, privacy-light)
+# ---------------------------------------------------------------------------
+# Fires ONE tiny POST per browser session to the trevordick.dev usage Worker so the
+# site can show active/historical users and guard the shared free-Render hours.
+# Fully gated on SYMGR_BEACON_URL: unset (e.g. local dev) => no-op, zero cost.
+# Non-blocking (daemon thread, 2s timeout) and guarded by session_state so Streamlit
+# reruns never re-fire it. Stores only an opaque random id — no personal data.
+
+def _fire_usage_beacon() -> None:
+    beacon_url = os.environ.get("SYMGR_BEACON_URL")
+    if not beacon_url or st.session_state.get("_beacon_sent"):
+        return
+    st.session_state["_beacon_sent"] = True
+
+    import uuid
+
+    sid = st.session_state.get("_sid")
+    if not sid:
+        sid = uuid.uuid4().hex
+        st.session_state["_sid"] = sid
+
+    def _send() -> None:
+        import json as _json
+        import urllib.request as _rq
+
+        try:
+            payload = _json.dumps({"app": "sym_gr", "sid": sid}).encode()
+            req = _rq.Request(
+                beacon_url,
+                data=payload,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            _rq.urlopen(req, timeout=2)
+        except Exception:
+            pass  # usage tracking must never affect the app
+
+    import threading
+
+    threading.Thread(target=_send, daemon=True).start()
+
+
+def _render_usage_heartbeat() -> None:
+    # Browser-side heartbeat: a hidden iframe pings the Worker every ~90s while the tab
+    # is open, so "exploring now" reflects real presence (and departed tabs roll off fast).
+    # Runs in the visitor's browser => zero Render compute. No-op unless the beacon is set.
+    beacon_url = os.environ.get("SYMGR_BEACON_URL")
+    sid = st.session_state.get("_sid")
+    if not beacon_url or not sid:
+        return
+
+    import json as _json
+    import streamlit.components.v1 as _components
+
+    html = """
+    <script>
+    (function () {
+      var url = %s, sid = %s;
+      function ping() {
+        fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ app: "sym_gr", sid: sid }),
+          keepalive: true
+        }).catch(function () {});
+      }
+      ping();
+      if (!window.__symgr_hb) { window.__symgr_hb = setInterval(ping, 90000); }
+    })();
+    </script>
+    """ % (_json.dumps(beacon_url), _json.dumps(sid))
+    _components.html(html, height=0)
+
+
+_fire_usage_beacon()       # one guaranteed count on arrival (server-side)
+_render_usage_heartbeat()  # keeps "exploring now" fresh while the tab is open (browser-side)
+
 # ---------------------------------------------------------------------------
 # Handle pending widget reset BEFORE any widget is instantiated.
 # _reset_to_defaults() sets _reset_requested=True then calls st.rerun().
