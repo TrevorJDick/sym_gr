@@ -380,6 +380,12 @@ st.set_page_config(
     layout="wide",
 )
 
+# Seat limit / waiting line — cap concurrent sessions so the small Render box
+# never overloads. No-op when SYMGR_QUEUE_MAX=0 (e.g. local dev). Must come after
+# set_page_config (it renders the waiting screen) and before the heavy app below.
+from queue_gate import enforce_seat_limit
+enforce_seat_limit()
+
 st.title("sym_gr — Symbolic General Relativity")
 
 # ---------------------------------------------------------------------------
